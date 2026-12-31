@@ -80,7 +80,8 @@ namespace LdpPublic
         public static string Bundle { get { return Path.Combine(Root, "public.json"); } }
         static string LocalFile { get { return Path.Combine(Home, "local.json"); } }
         static string Cache { get { return Path.Combine(Home, "public-cache.json"); } }
-        const string Feed = "https://raw.githubusercontent.com/ldp-18/ldp123/main/knowledge/public.json";
+        const string Feed = "https://api.github.com/repos/ldp-18/ldp123/contents/knowledge/public.json?ref=main";
+        const string RawFeed = "https://raw.githubusercontent.com/ldp-18/ldp123/main/knowledge/public.json";
         const int MaxBytes = 4194304;
 
         // The file handle is released by the OS even after an interrupted write.
@@ -297,7 +298,25 @@ namespace LdpPublic
         public static string Update()
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            var req = (HttpWebRequest)WebRequest.Create(Feed);
+            foreach (var url in new[] { Feed, RawFeed })
+            {
+                string text;
+                try { text = Download(url); }
+                catch (WebException ex)
+                {
+                    if (ex.Response != null) ex.Response.Close();
+                    continue;
+                }
+                // A validation failure must not be hidden by another download.
+                return AcceptFeed(text);
+            }
+            throw new IOException("无法从 GitHub 下载公共库，已保留原数据。请检查网络后重试。");
+        }
+
+        static string Download(string url)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            if (url == Feed) req.Accept = "application/vnd.github.raw+json";
             req.AllowAutoRedirect = false;
             req.UserAgent = "LdpPublic/1.0";
             req.Timeout = req.ReadWriteTimeout = 12000;
@@ -313,7 +332,7 @@ namespace LdpPublic
                     if (buffer.Length + n > MaxBytes) throw new InvalidDataException("下载内容过大。");
                     buffer.Write(chunk, 0, n);
                 }
-                return AcceptFeed(Json.Utf8.GetString(buffer.ToArray()));
+                return Json.Utf8.GetString(buffer.ToArray());
             }
         }
     }
