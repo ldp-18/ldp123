@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace LdpPublic
 {
-    internal static class Setup
+    internal static partial class Setup
     {
         const string Signature = "LDP Public Windows 1";
         const string Start = "# >>> LDP-PUBLIC MANAGED V1";
@@ -102,26 +102,19 @@ namespace LdpPublic
             Json.Atomic(Owner, Signature);
             Directory.CreateDirectory(Under("dsh-plugin"));
             Directory.CreateDirectory(Store.Home);
+            Store.Migrate();
             foreach (var item in files) File.Copy(item.Value, Under(item.Key), true);
             Json.Atomic(Store.Bundle, json);
             try { Link(false); } catch (Exception e) { Console.WriteLine("创建快捷方式失败：" + e.Message); }
             Console.WriteLine("安装完成。内置 " + cards.Count + " 条公共经验，本机数据单独保存。");
             Console.WriteLine(Under("Library.exe"));
-            if (Store.Testing) return;
-
-            if (File.Exists(CodexConfig) && !File.Exists(Under("codex.section")))
+            if (Store.Testing)
             {
-                var yes = MessageBox.Show("是否为当前用户接入 Codex？\n\n将添加 MCP 工具和提问检索钩子。相关经验会随任务提供给模型，验证后可写入本机。你也可以稍后运行 connect-codex.cmd。", "LDP 公共经验库", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                if (yes == DialogResult.Yes)
-                {
-                    try
-                    {
-                        Codex(true);
-                        MessageBox.Show("请重启 Codex，在 /hooks 中审阅并批准新增的检索钩子。", "已配置 Codex");
-                    }
-                    catch (Exception e) { MessageBox.Show(e.Message, "接入未完成，桌面版已安装"); }
-                }
+                if (File.Exists(Under("codex.section"))) Codex(true);
+                return;
             }
+            try { OfferConnections(); }
+            catch (Exception e) { MessageBox.Show(e.Message, "接入未完成，桌面版已安装"); }
             System.Diagnostics.Process.Start(Under("Library.exe"));
         }
 
@@ -130,17 +123,23 @@ namespace LdpPublic
             return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         }
 
-        static string Section(string nl)
+        static string Section(string nl, bool v1 = false)
         {
             var exe = Under("LdpPublic.exe").Replace('\\', '/');
             if (exe.Any(Char.IsControl) || exe.IndexOfAny(new []{'%', '$', '\x60', '"'}) >= 0)
                 throw new InvalidDataException("安装路径含不支持的命令字符，请手动配置 MCP。");
-            return String.Join(nl, new[] {
-                "", Start, "[mcp_servers.ldp_public]", "command = " + Quote(exe), "args = [\"mcp\"]", "",
+            var lines = new List<string> {
+                "", v1 ? Start : Start.Replace("V1","V2"), "[mcp_servers.ldp_public]", "command = " + Quote(exe), "args = [\"mcp\"]", "",
                 "[[hooks.UserPromptSubmit]]", "[[hooks.UserPromptSubmit.hooks]]",
                 "type = \"command\"", "command = " + Quote("\"" + exe + "\" hook"), "timeout = 5",
-                "statusMessage = \"检索本机与公共经验\"", End, ""
-            });
+                "statusMessage = \"检索本机与公共经验\""
+            };
+            if (!v1) lines.AddRange(new[] { "", "[[hooks.Stop]]", "[[hooks.Stop.hooks]]",
+                "type = \"command\"", "command = " + Quote("\"" + exe + "\" stop"), "timeout = 5",
+                "statusMessage = \"核对经验保存状态\"" });
+            lines.Add(v1 ? End : End.Replace("V1","V2"));
+            lines.Add("");
+            return String.Join(nl, lines);
         }
 
         // Save only the bytes added by this program. Keep unrelated user edits in place.
@@ -161,12 +160,27 @@ namespace LdpPublic
             if (File.Exists(owned))
             {
                 var saved = Json.ReadFile(owned);
-                if (saved != Section("\n") && saved != Section("\r\n"))
+                bool v1 = saved == Section("\n",true) || saved == Section("\r\n",true);
+                if (!v1 && saved != Section("\n") && saved != Section("\r\n"))
                     throw new IOException("接入记录异常，未改动 Codex 配置。");
                 int pos = config.IndexOf(saved, StringComparison.Ordinal);
-                if (pos < 0 && (config.Contains(Start) || config.Contains(End)))
+                if (pos < 0 && (config.Contains(">>> LDP-PUBLIC MANAGED") || config.Contains("<<< LDP-PUBLIC MANAGED")))
                     throw new IOException("接入段有手动修改，出于保护已停止。请检查 LDP-PUBLIC 标记。");
-                if (pos >= 0 && enable) { Console.WriteLine("Codex 已接入。"); return; }
+                if (pos >= 0 && config.LastIndexOf(saved,StringComparison.Ordinal)!=pos)
+                    throw new IOException("检测到重复的托管段，请先人工核对。");
+                if (pos >= 0 && enable)
+                {
+                    if (v1)
+                    {
+                        var updated = Section(nl);
+                        if (!File.ReadAllBytes(file).SequenceEqual(bytes)) throw new IOException("配置已变化，请重试。");
+                        Json.Atomic(file, config.Remove(pos,saved.Length).Insert(pos,updated));
+                        try { Json.Atomic(owned,updated); }
+                        catch { Json.Atomic(file,config); throw; }
+                    }
+                    Console.WriteLine("Codex 已接入。");
+                    return;
+                }
                 if (!enable)
                 {
                     if (pos >= 0)
@@ -184,8 +198,8 @@ namespace LdpPublic
                 }
             }
             if (!enable) return;
-            if (config.Contains(Start) || config.Contains(End) || Regex.IsMatch(config,
-                @"(?im)^\s*(?:\[+\s*['""]?mcp_servers['""]?\s*\.\s*['""]?ldp_public\b|(?:hooks|mcp_servers)\s*=|hooks\.UserPromptSubmit\s*=)"))
+            if (config.Contains(">>> LDP-PUBLIC MANAGED") || config.Contains("<<< LDP-PUBLIC MANAGED") || Regex.IsMatch(config,
+                @"(?im)^\s*(?:\[+\s*['""]?mcp_servers['""]?\s*\.\s*['""]?ldp_public\b|(?:hooks|mcp_servers)\s*=|hooks\.(?:UserPromptSubmit|Stop)\s*=)"))
                 throw new InvalidDataException("配置存在同名或内联表，请手动检查，不自动覆盖。");
             var section = Section(nl);
             Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -200,6 +214,7 @@ namespace LdpPublic
         public static void Uninstall()
         {
             VerifyFolder(false);
+            if(File.Exists(Under("dsh.installed"))) Dsh(false);
             Codex(false);
             try { Link(true); } catch (Exception e) { Console.WriteLine(e.Message); }
             foreach (var bin in Binaries)

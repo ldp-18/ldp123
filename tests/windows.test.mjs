@@ -65,7 +65,7 @@ test('Windows · 隔离安装、配置恢复、MCP、更新与卸载', { skip: p
     assert.equal(read(config), original + '# keep\n')
   })
 
-  await t.test('钩子只读、跳过、空查询与异常输入', () => {
+  await t.test('钩子最小化记录、跳过、空查询与异常输入', () => {
     const response = json('hook', {prompt: 'CSV 逗号换行'})
     assert.equal(response.hookSpecificOutput.hookEventName, 'UserPromptSubmit')
     assert.match(response.hookSpecificOutput.additionalContext, /pub-csv-fields/)
@@ -73,7 +73,8 @@ test('Windows · 隔离安装、配置恢复、MCP、更新与卸载', { skip: p
     assert.deepEqual(json('hook', {prompt:'跳过经验库'}), {})
     assert.deepEqual(json('hook', {}), {})
     assert.equal(run(exe, ['hook'], '{\n'), '{}')
-    assert.ok(!existsSync(local))
+    assert.equal(data(local).cards.length,0)
+    assert.ok(!read(local).includes('CSV 逗号换行'))
   })
 
   await t.test('仅保存经过确认的本机摘要，拦截敏感格式，防止重复', () => {
@@ -81,7 +82,8 @@ test('Windows · 隔离安装、配置恢复、MCP、更新与卸载', { skip: p
     assert.ok(!json('save', {...example, title:'测试邮箱 test@example.invalid'}).ok)
     assert.ok(!json('save', {...example, method:'请复制虚构位置 Z:\\Sample\\files'}).ok)
     assert.ok(!json('save', {...example, tags:Array.from({length:9},(_,i)=>String(i))}).ok)
-    assert.ok(!existsSync(local))
+    assert.equal(data(local).cards.length,0)
+    assert.ok(!read(local).includes('test@example.invalid'))
     assert.ok(json('save', example).ok)
     const first = read(local)
     assert.match(json('save', example).message, /重复/)
@@ -108,10 +110,11 @@ test('Windows · 隔离安装、配置恢复、MCP、更新与卸载', { skip: p
   await t.test('MCP 协商、检索、保存、未知方法与解析恢复', () => {
     const rpc = (id,method,params) => JSON.stringify({jsonrpc:'2.0',id,method,params})
     const call = (id,name,args) => rpc(id,'tools/call',{name,arguments:args})
+    const task_id=json('hook',{prompt:'测试清单',cwd:box,session_id:'model'}).hookSpecificOutput.additionalContext.match(/task_id=([a-f0-9]{32})/)[1]
     const input = [
       rpc(1,'initialize',{protocolVersion:'2025-06-18'}),
       rpc(undefined,'notifications/initialized',{}),rpc(2,'tools/list',{}),
-      call(3,'ldp_public_search',{query:'CSV'}), call(4,'ldp_public_save',example),
+      call(3,'ldp_public_search',{query:'CSV'}), call(4,'ldp_public_save',{task_id,entries:[{...example,scope:'general'}]}),
       call(5,'ldp_public_save',{...example,checked:false}),rpc(6,'not-implemented',{}),
       '{',rpc(7,'ping',{})
     ].join('\n')+'\n'
@@ -144,7 +147,7 @@ test('Windows · 隔离安装、配置恢复、MCP、更新与卸载', { skip: p
         () => ({kind:'enter',messages:[msg]}))
       assert.equal(response.messages.length,2)
       assert.match(response.messages[1].content[0].text,/pub-csv-fields/)
-      const outcome = await save.execute({...example,title:'插件验证样本',method:'仅用插件传入模拟样本。'}, {agent})
+      const outcome = await save.execute({entries:[{...example,scope:'general',title:'插件验证样本',method:'仅用插件传入模拟样本。'}]}, {agent})
       assert.match(outcome,/已保存到本机/)
       assert.ok(data(local).cards.some(c=>c.title==='插件验证样本'))
     } finally {

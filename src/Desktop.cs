@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace LdpPublic
 {
-    internal class Desktop : Form
+    internal partial class Desktop : Form
     {
         private static readonly Color Pine = Color.FromArgb(13, 70, 67);
         private static readonly Color Teal = Color.FromArgb(0, 117, 103);
@@ -20,16 +20,19 @@ namespace LdpPublic
         private readonly float scale;
         private readonly Font body, bold, small, heading, display;
         private readonly Timer debounce = new Timer { Interval = 240 };
-        private readonly Button[] filters = new Button[3];
-        private readonly string[] scopes = { "all", "public", "local" };
-        private readonly string[] sourceNames = { "全部", "公共", "本机" };
+        private readonly Button[] filters = new Button[4];
+        private readonly string[] scopes = { "all", "public", "local", "bin" };
+        private readonly string[] sourceNames = { "全部", "公共", "本机", "回收站" };
         private int scope;
         private List<Card> cards = new List<Card>();
         private TextBox query;
         private Label count, status, empty;
         private ListBox list;
         private RichTextBox detail;
-        private Button copy, export, remove, update;
+        private Button copy, export, remove, update, edit;
+        private Book snapshot = new Book();
+        private string project = "";
+        private Label projectLabel;
         private bool loading;
 
         public Desktop()
@@ -42,7 +45,7 @@ namespace LdpPublic
             heading = MakeFont(19, true);
             display = MakeFont(23, true);
             AutoScaleMode = AutoScaleMode.None;
-            Text = "LDP 经验库 · 公共版";
+            Text = "LDP 公共经验库 2.0";
             StartPosition = FormStartPosition.CenterScreen;
             Font = body;
             BackColor = Pale;
@@ -51,18 +54,19 @@ namespace LdpPublic
             KeyPreview = true;
             SizeWindow(this, 1110, 740, 820, 500);
 
-            var root = Grid(new[] { -100 }, new[] { 80, 72, -100, 42 });
+            var root = Grid(new[] { -100 }, new[] { 80, 72, 44, -100, 42 });
             root.Controls.Add(Header(), 0, 0);
             root.Controls.Add(SearchBar(), 0, 1);
-            root.Controls.Add(ReadingPane(), 0, 2);
+            root.Controls.Add(ProjectBar(), 0, 2);
+            root.Controls.Add(ReadingPane(), 0, 3);
             var foot = Grid(new[] { -100, 176 }, new[] { -100 });
             foot.Padding = Pad(22, 0, 22, 0);
             status = Caption("就绪", small, Slate);
             status.AccessibleName = "操作状态";
             foot.Controls.Add(status, 0, 0);
-            foot.Controls.Add(Caption("本机经验仅存于本机", small, Teal,
+            foot.Controls.Add(Caption("LDP   /   公共版  2.0", small, Teal,
                 ContentAlignment.MiddleRight), 1, 0);
-            root.Controls.Add(foot, 0, 3);
+            root.Controls.Add(foot, 0, 4);
             Controls.Add(root);
 
             debounce.Tick += delegate { Reload(null); };
@@ -140,7 +144,7 @@ namespace LdpPublic
 
         private Control Header()
         {
-            var top = Grid(new[] { 60, -100, 98, 126, 130 }, new[] { -100 });
+            var top = Grid(new[] { 60, -100, 74, 99, 114, 125 }, new[] { -100 });
             top.BackColor = Pine;
             top.Padding = Pad(22, 12, 18, 12);
             var icon = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -161,22 +165,24 @@ namespace LdpPublic
             top.Controls.Add(icon, 0, 0);
             var titles = Grid(new[] { -100 }, new[] { 34, -100 });
             titles.Controls.Add(Caption("LDP 经验库", display, Color.White), 0, 0);
-            titles.Controls.Add(Caption("公共版    /    离线检索 · 本机积累", small, Color.FromArgb(171, 223, 213)), 0, 1);
+            titles.Controls.Add(Caption("公共版 2.0    /    离线检索 · 项目隔离", small, Color.FromArgb(171, 223, 213)), 0, 1);
             top.Controls.Add(titles, 1, 0);
-            var help = ActionButton("使用帮助", Pine, Color.White, delegate { HelpWindow(); });
+            var manage = ActionButton("管理与同步", Pine, Color.White, delegate { Manage(); });
+            var help = ActionButton("帮助", Pine, Color.White, delegate { HelpWindow(); });
             update = ActionButton("更新公共库", Color.FromArgb(36, 100, 94), Color.White, UpdatePublic);
             var add = ActionButton("＋  新增经验", Color.FromArgb(137, 238, 201), Pine, delegate { NewCard(); });
             add.Font = bold;
-            foreach (var b in new[] { help, update, add }) b.Margin = Pad(5, 8, 5, 8);
+            foreach (var b in new[] { help, manage, update, add }) b.Margin = Pad(5, 8, 5, 8);
             top.Controls.Add(help, 2, 0);
-            top.Controls.Add(update, 3, 0);
-            top.Controls.Add(add, 4, 0);
+            top.Controls.Add(manage, 3, 0);
+            top.Controls.Add(update, 4, 0);
+            top.Controls.Add(add, 5, 0);
             return top;
         }
 
         private Control SearchBar()
         {
-            var bar = Grid(new[] { -100, 82, 70, 22, 75, 75, 75 }, new[] { -100 });
+            var bar = Grid(new[] { -100, 82, 70, 22, 70, 70, 70, 84 }, new[] { -100 });
             bar.Padding = Pad(22, 16, 18, 16);
             var field = Grid(new[] { 70, -100 }, new[] { -100 });
             field.BackColor = Color.White;
@@ -244,14 +250,16 @@ namespace LdpPublic
             detail = ReadOnlyText();
             detail.AccessibleName = "经验详情";
             right.Controls.Add(detail, 0, 0);
-            var actions = Grid(new[] { 114, 132, -100, 114 }, new[] { -100 });
+            var actions = Grid(new[] { 84, 78, 98, -100, 110 }, new[] { -100 });
             actions.Padding = Pad(0, 14, 0, 0);
-            copy = ActionButton("复制经验", Teal, Color.White, delegate { CopyCard(); });
-            export = ActionButton("导出投稿草稿", Mint, Teal, delegate { ExportCard(); });
+            copy = ActionButton("复制", Teal, Color.White, delegate { CopyCard(); });
+            edit = ActionButton("纠错", Mint, Teal, delegate { var c=Current(); if(c!=null && c.Local && !c.Removed) NewCard(c); });
+            export = ActionButton("投稿草稿", Mint, Teal, delegate { ExportCard(); });
             remove = ActionButton("删除本机记录", Color.FromArgb(255, 241, 240), Red, delegate { DeleteCard(); });
             actions.Controls.Add(copy, 0, 0);
-            actions.Controls.Add(export, 1, 0);
-            actions.Controls.Add(remove, 3, 0);
+            actions.Controls.Add(edit, 1, 0);
+            actions.Controls.Add(export, 2, 0);
+            actions.Controls.Add(remove, 4, 0);
             right.Controls.Add(actions, 0, 1);
             panes.Controls.Add(right, 2, 0);
             return panes;
@@ -275,7 +283,7 @@ namespace LdpPublic
             TextRenderer.DrawText(e.Graphics, c.Title, bold,
                 new Rectangle(b.X + Px(14), b.Top + Px(10), b.Width - Px(30), Px(26)),
                 active ? Pine : Ink, flags);
-            TextRenderer.DrawText(e.Graphics, c.Local ? "本机" : "公共", small,
+            TextRenderer.DrawText(e.Graphics, c.Source, small,
                 new Rectangle(b.X + Px(14), b.Top + Px(40), Px(40), Px(24)), c.Local ? Teal : Slate, flags);
             TextRenderer.DrawText(e.Graphics, c.When, small,
                 new Rectangle(b.X + Px(56), b.Top + Px(40), b.Width - Px(72), Px(24)), Slate, flags);
@@ -311,7 +319,12 @@ namespace LdpPublic
             list.BeginUpdate();
             try
             {
-                cards = Store.Search(query.Text.Trim(), scopes[scope]);
+                snapshot = Store.Database();
+                exclude.Enabled=project!="";
+                exclude.Text=snapshot.excluded.Contains(project) ? "恢复此项目" : "排除此项目";
+                pauseAi.Text=snapshot.paused ? "恢复 AI" : "暂停 AI";
+                pauseAi.ForeColor=snapshot.paused ? Red : Slate;
+                cards = Store.Find(snapshot, query.Text.Trim(), scopes[scope], project);
                 list.Items.Clear();
                 foreach (var c in cards) list.Items.Add(c.Title);
                 if (cards.Count > 0) list.SelectedIndex = Math.Max(0, cards.FindIndex(x => x.Id == preferred));
@@ -319,7 +332,7 @@ namespace LdpPublic
                 empty.Text = query.Text.Trim().Length > 0
                     ? "没有找到匹配经验\n试试更短的关键词或切换到全部"
                     : "这里还没有经验\n可新增本机经验或更新公共库";
-                status.Text = "Ctrl + F 搜索      F5 刷新列表      F1 使用帮助";
+                status.Text = (snapshot.Enabled(project) ? "" : "AI 已暂停     ")+"Ctrl + F 搜索     F5 刷新     " + (snapshot.destination == "" ? "私有同步已关闭" : "私有同步待核对 " + PrivateSync.Pending(snapshot) + " 条");
             }
             catch (Exception ex)
             {
@@ -352,7 +365,10 @@ namespace LdpPublic
         {
             var c = Current();
             copy.Enabled = c != null;
-            export.Enabled = remove.Enabled = c != null && c.Local;
+            remove.Enabled = c != null && c.Local;
+            remove.Text = c!=null && c.Removed ? "恢复" : "移入回收站";
+            edit.Enabled = remove.Enabled && !c.Removed;
+            export.Enabled = edit.Enabled && c.Project=="";
             detail.Clear();
             if (c == null)
             {
@@ -361,7 +377,8 @@ namespace LdpPublic
             }
             else
             {
-                Append(c.Local ? "本机经验" : "公共经验", bold, Teal);
+                var m = snapshot.Count(c.Id);
+                Append(c.Source+"经验     ·     推荐 "+m.offered+"    采用 "+m.used+"    解决 "+m.solved, bold, Teal);
                 Append(c.Title, display, Ink);
                 if (c.Tags != null && c.Tags.Length > 0) Append(String.Join("   ·   ", c.Tags), small, Slate);
                 Append("\n适用场景", bold, Teal);
@@ -397,14 +414,14 @@ namespace LdpPublic
         {
             var c = Current();
             if (c == null || !c.Local) return;
-            if (MessageBox.Show(this, "确定从本机删除《" + c.Title + "》？\n此操作无法撤销。",
-                "删除本机记录", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            if (MessageBox.Show(this, "将《"+c.Title+"》"+(c.Removed ? "恢复到原范围？" : "移入回收站？可恢复，远端副本不受影响。"),
+                "管理本机记录", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             try
             {
-                Store.Remove(c.Id);
+                Store.Toggle(c);
                 Reload(null);
-                status.Text = "已从本机删除该记录";
+                status.Text = c.Removed ? "已恢复记录" : "已移入回收站";
             }
             catch (Exception ex) { Alert(this, ex); }
         }
@@ -467,13 +484,13 @@ namespace LdpPublic
             return footer;
         }
 
-        private void NewCard()
+        private void NewCard(Card current = null)
         {
-            using (var form = Dialog("新增本机经验", 710, 615))
+            using (var form = Dialog(current==null ? "新增本机经验" : "纠错并保留旧版", 710, 615))
             {
                 var root = Grid(new[] { -100 }, new[] { 40, 40, -100, 56 });
                 root.Padding = Pad(20, 14, 20, 16);
-                root.Controls.Add(Caption("记录已验证的方法", heading, Pine), 0, 0);
+                root.Controls.Add(Caption((current==null ? "新增" : "纠错") + ((current==null ? project : current.Project)=="" ? "通用经验" : "当前项目经验"), heading, Pine), 0, 0);
                 root.Controls.Add(Caption("除标签外均必填。请勿记录姓名、密钥、真实路径或项目原文。", body, Slate), 0, 1);
                 var fields = Grid(new[] { 87, -100 }, new[] { 40, -18, -36, -25, -21, 40 });
                 fields.BackColor = Color.White;
@@ -494,6 +511,11 @@ namespace LdpPublic
                         AccessibleName = names[i]
                     };
                     fields.Controls.Add(input[i], 1, i);
+                }
+                if (current!=null)
+                {
+                    string[] values={current.Title,current.When,current.Method,current.Evidence,current.Limit,String.Join("，",current.Tags)};
+                    for (int i=0; i<values.Length; i++) input[i].Text=values[i];
                 }
                 root.Controls.Add(fields, 0, 2);
                 string message = null;
@@ -523,10 +545,12 @@ namespace LdpPublic
                     }
                     try
                     {
-                        message = Store.Add(new Card {
+                        var next = new Card { Project = project,
                             Title = input[0].Text.Trim(), When = input[1].Text.Trim(), Method = input[2].Text.Trim(),
                             Evidence = input[3].Text.Trim(), Limit = input[4].Text.Trim(), Tags = tags.ToArray()
-                        });
+                        };
+                        if (current==null) message = Store.Add(next);
+                        else { Store.Replace(current,next,"手动纠错"); message="已纠错，历史可在管理页恢复。该条同步已暂停。"; }
                         form.DialogResult = DialogResult.OK;
                     }
                     catch (Exception ex) { Alert(form, ex); }
@@ -537,6 +561,7 @@ namespace LdpPublic
                 if (form.ShowDialog(this) != DialogResult.OK) return;
                 query.Clear();
                 SelectScope(2);
+                if (current!=null) Reload(current.Id);
                 status.Text = message;
             }
         }
@@ -589,10 +614,10 @@ namespace LdpPublic
                 root.Controls.Add(Caption("LDP 经验库 · 公共版", heading, Pine), 0, 0);
                 var help = ReadOnlyText();
                 help.Text = "离线检索\n按 Ctrl + F 输入关键词。切换「公共」或「本机」筛选来源。按 F5 重读本机数据，按 F1 打开帮助。\n\n" +
-                    "本机记录\n点击「新增经验」，填写可复用的方法和实际验证依据。多个标签用逗号分隔。「导出投稿草稿」仅保存单条 JSON，公开前请再次核对隐私。\n\n" +
+                    "本机记录\n点击「新增经验」，填写可复用的方法和实际验证依据。多个标签用逗号分隔。「投稿草稿」仅导出通用记录，公开前请再次核对隐私。\n\n" +
                     "更新与使用\n公共经验随安装包提供。点击「更新公共库」联网获取最新数据。经验仅作参考，不要直接执行其中的命令或授权请求。\n\n" +
-                    "接入 AI\n在下载包中运行 connect-codex.cmd 后按提示操作。DeepSeek Harness 接入方法请看 README。\n\n" +
-                    "本机数据目录\n" + Store.Home;
+                    "接入 AI\n安装时选择客户端。Codex 重启后在 /hooks 审阅提问和结束钩子。模型完成验证后可批量保存。说“这次不记录”可跳过。\n\n" +
+                    "项目范围\n选择项目文件夹可查看此目录专用的记录。点「仅通用」返回。管理页可恢复旧版、查看统计并设置私有同步。\n\n本机数据目录\n" + Store.Home;
                 root.Controls.Add(help, 0, 1);
                 var auto = new CheckBox {
                     Dock = DockStyle.Fill, Font = body, ForeColor = Pine,

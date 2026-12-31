@@ -5,8 +5,8 @@ set "ROOT=%LOCALAPPDATA%\LdpPublic"
 if defined LDP_PUBLIC_SANDBOX set "ROOT=%LDP_PUBLIC_SANDBOX%\LdpPublic"
 if not exist "%ROOT%\LdpPublic.exe" exit /b 1
 if not defined LDP_PUBLIC_SANDBOX (
-    echo Close Library and disconnect the DSH plugin first. Your local data will be kept.
-    choice /C YN /M "Remove LDP Public and its Codex connection"
+    echo Close Library, Codex and DeepSeek Harness first. Your local data will be kept.
+    choice /C YN /M "Remove LDP Public and its managed AI connections"
     if errorlevel 2 exit /b 0
 )
 set "STAGE=%TEMP%\LdpRemove-%RANDOM%-%RANDOM%-%RANDOM%"

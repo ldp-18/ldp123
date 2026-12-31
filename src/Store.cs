@@ -15,7 +15,9 @@ namespace LdpPublic
     {
         public string Id, Title, When, Method, Evidence, Limit;
         public string[] Tags = new string[0];
-        public bool Local;
+        public bool Local, Removed, Share;
+        public string Project = "", Revision = "";
+        public string Source { get { return !Local ? "公共" : Project.Length == 0 ? "本机" : "项目"; } }
 
         public object Data(string id)
         {
@@ -27,6 +29,14 @@ namespace LdpPublic
     internal static class Json
     {
         public static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+        public static T Load<T>(string s)
+        {
+            return new JavaScriptSerializer { MaxJsonLength = 16777216, RecursionLimit = 32 }.Deserialize<T>(s);
+        }
+        public static string Serialize(object o)
+        {
+            return new JavaScriptSerializer { MaxJsonLength = 16777216, RecursionLimit = 32 }.Serialize(o);
+        }
         static JavaScriptSerializer Codec()
         {
             return new JavaScriptSerializer { MaxJsonLength = 4194304, RecursionLimit = 32 };
@@ -47,6 +57,7 @@ namespace LdpPublic
         {
             object v;
             if (obj.TryGetValue(key, out v) && v is object[]) return (object[])v;
+            if (v is System.Collections.ArrayList) return ((System.Collections.ArrayList)v).ToArray();
             throw new InvalidDataException("需要数组：" + key);
         }
         public static string ReadFile(string file)
@@ -67,7 +78,7 @@ namespace LdpPublic
         }
     }
 
-    internal static class Store
+    internal static partial class Store
     {
         public static readonly string Sandbox = Environment.GetEnvironmentVariable("LDP_PUBLIC_SANDBOX");
         public static bool Testing { get { return !String.IsNullOrEmpty(Sandbox); } }
@@ -85,7 +96,7 @@ namespace LdpPublic
         const int MaxBytes = 4194304;
 
         // The file handle is released by the OS even after an interrupted write.
-        static FileStream Lock()
+        internal static FileStream Lock()
         {
             Directory.CreateDirectory(Home);
             for (int i = 0; ; i++)
@@ -155,12 +166,6 @@ namespace LdpPublic
             }
             return result;
         }
-        static List<Card> Local()
-        {
-            int v;
-            if (!File.Exists(LocalFile)) return new List<Card>();
-            return Parse(Json.ReadFile(LocalFile), true, out v);
-        }
         static List<Card> Public(out int revision)
         {
             var builtIn = Parse(Json.ReadFile(Bundle), false, out revision);
@@ -174,50 +179,6 @@ namespace LdpPublic
             catch (Exception) { /* A damaged cache never replaces the bundled data. */ }
             return builtIn;
         }
-        static void WriteLocal(List<Card> cards)
-        {
-            var text = Json.Dump(new { version = 1, cards = cards.Select(c => c.Data(c.Id)).ToArray() });
-            if (Json.Utf8.GetByteCount(text) > MaxBytes || cards.Count > 4000)
-                throw new InvalidDataException("本机库已达容量限制，原文件未改动。");
-            Json.Atomic(LocalFile, text);
-        }
-        public static string Add(Card c)
-        {
-            Validate(c);
-            using (Lock())
-            {
-                var all = Local();
-                var old = all.Find(r => String.Equals(r.Title, c.Title, StringComparison.OrdinalIgnoreCase)
-                    || (r.When == c.When && r.Method == c.Method));
-                if (old != null)
-                {
-                    if (old.Method == c.Method && old.When == c.When) return "已有相同经验，未重复保存。";
-                    throw new InvalidDataException("同名经验已存在，请用更具体的标题。");
-                }
-                c.Id = "local-" + Guid.NewGuid().ToString("N");
-                c.Local = true;
-                all.Insert(0, c);
-                WriteLocal(all);
-                return "已保存到本机，未上传。";
-            }
-        }
-        public static void Remove(string id)
-        {
-            using (Lock())
-            {
-                var all = Local();
-                if (all.RemoveAll(c => c.Id == id) != 1) throw new InvalidDataException("只能移除已存在的本机经验。");
-                WriteLocal(all);
-            }
-        }
-        public static string Export(string id)
-        {
-            var c = Local().SingleOrDefault(x => x.Id == id);
-            if (c == null) throw new InvalidDataException("请先选择一条本机经验。");
-            Validate(c);
-            return Json.Dump(c.Data("pub-" + Guid.NewGuid().ToString("N").Substring(0,12)));
-        }
-
         // Chinese bigrams and word matches. Never tokenize or store the user's project files.
         static IEnumerable<string> Terms(string input)
         {
@@ -229,12 +190,17 @@ namespace LdpPublic
                 for (int i = 1; i < s.Length; i++) yield return s.Substring(i - 1, 2);
             }
         }
-        public static List<Card> Search(string query, string scope)
+        public static List<Card> Search(string query, string scope, string project = "")
+        {
+            return Find(Database(), query, scope, project);
+        }
+        internal static List<Card> Find(Book db, string query, string scope, string project)
         {
             int v;
             var entries = new List<Card>();
-            if (scope != "public") entries.AddRange(Local());
-            if (scope != "local") entries.AddRange(Public(out v));
+            if (scope != "public") entries.AddRange(db.Items.Where(c => c.Removed == (scope == "bin")
+                && (c.Project == "" || c.Project == project)));
+            if (scope == "all" || scope == "public") entries.AddRange(Public(out v));
             var q = (query ?? "").Trim().ToLowerInvariant();
             if (q.Length == 0) return entries;
             var terms = Terms(q.Substring(0, Math.Min(q.Length, 1024))).Distinct().Take(128).ToArray();
@@ -250,7 +216,7 @@ namespace LdpPublic
                              (when.Contains(t) ? 4 : 0) + (method.Contains(t) ? 1 : 0);
                 return new { c, score };
             }).Where(x => x.score > 0).OrderByDescending(x => x.score)
-              .ThenByDescending(x => x.c.Local).Select(x => x.c).ToList();
+              .ThenByDescending(x => x.c.Project.Length).ThenByDescending(x => x.c.Local).Select(x => x.c).ToList();
         }
 
         internal static string AcceptFeed(string text)
@@ -318,7 +284,7 @@ namespace LdpPublic
             var req = (HttpWebRequest)WebRequest.Create(url);
             if (url == Feed) req.Accept = "application/vnd.github.raw+json";
             req.AllowAutoRedirect = false;
-            req.UserAgent = "LdpPublic/1.0";
+            req.UserAgent = "LdpPublic/2.0";
             req.Timeout = req.ReadWriteTimeout = 12000;
             using (var resp = (HttpWebResponse)req.GetResponse())
             using (var stream = resp.GetResponseStream())
