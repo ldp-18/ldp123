@@ -1,0 +1,4 @@
+- insert:
+    - id: ldp-public
+      name: '@local/ldp-public'
+      config: {}
